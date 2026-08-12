@@ -1,0 +1,85 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "umbra"
+version = "0.1.0"
+description = "Open-source Python protection/obfuscation compiler with a virtual machine."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "NazarHK" }]
+keywords = ["obfuscation", "protection", "python", "compiler", "vm", "reverse-engineering"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+    "Topic :: Security",
+    "Topic :: Software Development :: Build Tools",
+]
+dependencies = [
+    "typer>=0.27",
+]
+
+[project.scripts]
+umbra = "cli.main:app"
+
+[project.optional-dependencies]
+dev = [
+    "build>=1.2",
+    "pytest>=9.0",
+    "ruff>=0.16",
+    "mypy>=2.3",
+]
+
+[tool.setuptools.packages.find]
+include = ["core*", "cli*", "plugins*", "gui*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C4"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Corpus modules deliberately exercise anti-patterns (string-based attribute
+# access, mutable defaults, lambda assignment, etc.); lint rules about them are
+# not applicable to test data.
+"tests/corpus/*.py" = [
+    "B006",
+    "B009",
+    "B010",
+    "B018",
+    "B905",
+    "C4",
+    "E731",
+    "F841",
+    "SIM",
+    "UP030",
+    "UP031",
+    "UP045",
+    "UP007",
+]
+"examples/*.py" = ["C4", "SIM"]
+# typer's declarative Argument/Option-in-defaults pattern is intentional.
+"cli/main.py" = ["B008"]
+
+[tool.mypy]
+python_version = "3.12"
+check_untyped_defs = true
+disallow_untyped_defs = true
+exclude = ["tests/corpus/", "examples/"]
