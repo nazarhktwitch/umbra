@@ -3,7 +3,7 @@
 ![Python](https://img.shields.io/badge/python-3.12+-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-Open-source Python protection/obfuscation compiler with a virtual machine.
+Open-source Python obfuscation compiler with a virtual machine.
 
 Umbra is a protecting compiler. Part of the program is translated into a private
 bytecode executed by a native Rust runtime, the rest is protected at the source
@@ -47,6 +47,8 @@ the same key for reproducible output:
 umbra protect ./src --embed-encrypted --key ./build.key
 ```
 
+More: [Usage & CLI options](#usage--cli-options)
+
 ## Features
 
 - Private bytecode VM: selected functions run on a native Rust interpreter and
@@ -66,9 +68,71 @@ umbra protect ./src --embed-encrypted --key ./build.key
   decorator or config
 - Plugin API: add third-party passes without touching the core
 
-## Requirements
+## Usage & CLI options
 
-- Python 3.12 or newer
+The `umbra` command is provided by the `umbra` console script. Basic usage:
+
+```console
+umbra protect <source> [options]
+umbra analyze <path>
+```
+
+Key `protect` options (from `cli/main.py`):
+
+- `-o, --output <dir>`: directory to write the protected build (default: `dist`).
+- `--no-arithmetic`: disable arithmetic encoding pass.
+- `--no-constants`: disable constant protection.
+- `--no-strings`: disable string protection.
+- `--no-junk`: disable junk code injection.
+- `--no-control-flow`: disable control-flow obfuscation.
+- `--no-split`: disable function splitting.
+- `--no-rename`: disable name renaming.
+- `--no-vm`: disable compilation to the private bytecode VM.
+- `--identity`: parse and re‑emit without any transformation (useful for debugging).
+- `--plugin <name>`: load an installed `umbra.passes` plugin by name (repeatable).
+- `--deep-funcs <name>`: opt top-level function names into deep protection (repeatable).
+- `--embed-encrypted`: seal non-entry modules with AEAD and ship an import-time loader.
+- `--key <file>`: reuse a 32-byte AES key file for a reproducible encrypted build.
+
+`analyze` scans a project for constructs that resist protection and prints findings:
+
+```console
+umbra analyze <path>
+```
+
+## Examples
+
+- Basic protect of a directory `src`:
+
+```console
+umbra protect ./src
+```
+
+- Protect and embed encrypted modules using a build key:
+
+```console
+python -c "import os; open('build.key','wb').write(os.urandom(32))"
+umbra protect ./src --embed-encrypted --key ./build.key -o ./dist
+```
+
+- Protect only critical functions (opt-in deep protection):
+
+```console
+umbra protect ./src --deep-funcs compute_secret --deep-funcs process_payment
+```
+
+## Build from source / Development
+
+Requirements: Python 3.12+.
+
+```console
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1  # PowerShell on Windows
+pip install -e .[dev]
+pytest
+```
+
+Optional: to build and use the native runtime (faster VM execution) you need a Rust toolchain and `cargo` available. See `runtime/rust` for details.
 
 ## License
 
