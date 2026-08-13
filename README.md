@@ -19,16 +19,13 @@ evading antivirus.
 ## Getting Started
 
 ```console
-pip install .
+pip install umbra-protect
 ```
-
-> NOTE: Soon in PyPi
 
 Protect a project:
 
 ```console
-umbra protect ./src -o ./dist
-python ./dist/main.py
+umbra protect ./src
 ```
 
 The output is a runnable copy of the project that behaves the same as the
