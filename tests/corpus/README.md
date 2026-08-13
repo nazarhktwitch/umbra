@@ -24,7 +24,8 @@ decorators, dataclasses, context managers, multiple inheritance, `except*`,
 `*args`/`**kwargs`, comprehensions, walrus `:=`, `match`, type annotations,
 f-strings, `__slots__`, lambdas, recursion, exceptions, default/positional-only
 arguments, unpacking, string ops, arithmetic, conditionals, loops, attribute
-access, operator overloading, stdlib imports, iteration protocol.
+access, operator overloading, stdlib imports, iteration protocol, numeric literals
+(ints/floats/slices/subscripts/annotations and `match` on numbers).
 
 ## Adding a module
 

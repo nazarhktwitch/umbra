@@ -30,6 +30,7 @@ def test_corpus_has_expected_coverage() -> None:
         "comprehensions.py",
         "walrus.py",
         "match.py",
+        "numeric_literals.py",
         "type_annotations.py",
         "fstrings.py",
         "slots.py",

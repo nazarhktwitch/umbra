@@ -54,7 +54,11 @@ class FileScan:
 def _find_call_names(node: ast.AST) -> list[tuple[str, int]]:
     calls: list[tuple[str, int]] = []
     for sub in ast.walk(node):
-        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in _CODE_EVAL:
+        if (
+            isinstance(sub, ast.Call)
+            and isinstance(sub.func, ast.Name)
+            and sub.func.id in _CODE_EVAL
+        ):
             calls.append((sub.func.id, sub.lineno))
     return calls
 
@@ -70,7 +74,11 @@ def _find_reflect_attrs(node: ast.AST) -> list[tuple[str, int]]:
 def _find_introspect_calls(node: ast.AST) -> list[tuple[str, int]]:
     calls: list[tuple[str, int]] = []
     for sub in ast.walk(node):
-        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in _INTROSPECT:
+        if (
+            isinstance(sub, ast.Call)
+            and isinstance(sub.func, ast.Name)
+            and sub.func.id in _INTROSPECT
+        ):
             calls.append((sub.func.id, sub.lineno))
     return calls
 
@@ -94,7 +102,14 @@ def _find_pickle(node: ast.AST) -> list[tuple[str, int]]:
     for sub in ast.walk(node):
         if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
             name = f"{getattr(sub.func.value, 'id', '')}.{sub.func.attr}"
-            if name in ("pickle.dumps", "pickle.loads", "pickle.dump", "pickle.load", "marshal.dumps", "marshal.loads"):
+            if name in (
+                "pickle.dumps",
+                "pickle.loads",
+                "pickle.dump",
+                "pickle.load",
+                "marshal.dumps",
+                "marshal.loads",
+            ):
                 calls.append((name, sub.lineno))
     return calls
 

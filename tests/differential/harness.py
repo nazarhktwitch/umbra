@@ -25,11 +25,12 @@ import runpy
 import sys
 
 _path = sys.argv[1]
+_entry = sys.argv[2] if len(sys.argv) > 2 else "main"
 _buf = io.StringIO()
 try:
     with contextlib.redirect_stdout(_buf):
         _ns = runpy.run_path(_path, run_name="__umbra_case__")
-        _main = _ns.get("main")
+        _main = _ns.get(_entry)
         if _main is None:
             _status, _value, _exc = "no_main", "", ""
         else:
@@ -90,12 +91,12 @@ def _as_str(value: object) -> str:
     return value if isinstance(value, str) else str(value)
 
 
-def run_case(module: Path, *, timeout: float = 120.0) -> CaseResult:
+def run_case(module: Path, *, entry: str = "main", timeout: float = 120.0) -> CaseResult:
     """Run a single module in a subprocess and capture its behavior."""
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", _CASE_PROBE, str(module)],
+            [sys.executable, "-c", _CASE_PROBE, str(module), entry],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -147,12 +148,16 @@ def diff_directory(
 ) -> DiffOutcome:
     """Protect ``source`` into ``output`` and diff every module behaviorally."""
     reports = protect_path(source, output, passes)
+    entries_by_rel: dict[str, dict[str, str]] = {
+        str(report.output.relative_to(output)): report.entries for report in reports
+    }
     failures: list[CaseFailure] = []
     for case in sorted(source.rglob("*.py")):
         rel = case.relative_to(source)
         protected = output / rel
-        original_result = run_case(case)
-        protected_result = run_case(protected)
+        entry = entries_by_rel.get(str(rel), {}).get("main", "main")
+        original_result = run_case(case, entry="main")
+        protected_result = run_case(protected, entry=entry)
         ok, diffs = compare_cases(original_result, protected_result)
         if not ok:
             failures.append(
@@ -191,7 +196,6 @@ def format_outcome(outcome: DiffOutcome) -> str:
         f"{len(outcome.failures)} differential failure(s)"
     ]
     lines.extend(
-        format_failure(f.module, f.original, f.protected, f.diffs)
-        for f in outcome.failures
+        format_failure(f.module, f.original, f.protected, f.diffs) for f in outcome.failures
     )
     return "\n".join(lines)

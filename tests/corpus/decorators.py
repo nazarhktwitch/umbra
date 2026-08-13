@@ -1,4 +1,5 @@
 """Function and class decorators, decorators with arguments."""
+
 import functools
 
 

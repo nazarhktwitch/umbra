@@ -8,7 +8,9 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from core.parser import has_entry_guard
 from core.transforms.base import ObfuscationPass, TransformContext
+from core.transforms.rename.guards import collect_reference_guards
 
 _IGNORED_DIRS = frozenset(
     {
@@ -36,6 +38,8 @@ class ModuleReport:
     output: Path
     passes: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    entries: dict[str, str] = field(default_factory=dict)
+    is_entry: bool = False
 
 
 def _is_ignored(path: Path, root: Path) -> bool:
@@ -57,10 +61,15 @@ def _unparse_module(tree: ast.Module) -> str:
     return text
 
 
-def _protect_module(src: Path, dest: Path, passes: Sequence[ObfuscationPass]) -> ModuleReport:
+def _protect_module(
+    src: Path,
+    dest: Path,
+    passes: Sequence[ObfuscationPass],
+    reserved: set[str],
+) -> ModuleReport:
     source = src.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(src))
-    context = TransformContext(module_path=src)
+    context = TransformContext(module_path=src, reserved=reserved)
     applied: list[str] = []
     for transform in passes:
         applied.append(transform.name)
@@ -71,10 +80,14 @@ def _protect_module(src: Path, dest: Path, passes: Sequence[ObfuscationPass]) ->
         output=dest,
         passes=applied,
         warnings=list(context.warnings),
+        entries=dict(context.entries),
+        is_entry=has_entry_guard(source),
     )
 
 
-def protect_path(src: Path, out: Path, passes: Sequence[ObfuscationPass]) -> tuple[ModuleReport, ...]:
+def protect_path(
+    src: Path, out: Path, passes: Sequence[ObfuscationPass]
+) -> tuple[ModuleReport, ...]:
     """Protect every file under ``src`` into ``out``.
 
     ``.py`` files go through the pass pipeline; every other file is copied
@@ -83,6 +96,7 @@ def protect_path(src: Path, out: Path, passes: Sequence[ObfuscationPass]) -> tup
     if not src.is_dir():
         raise ValueError(f"source is not a directory: {src}")
     reports: list[ModuleReport] = []
+    guards = collect_reference_guards(src)
     for path in sorted(src.rglob("*")):
         if _is_ignored(path, src):
             continue
@@ -93,7 +107,7 @@ def protect_path(src: Path, out: Path, passes: Sequence[ObfuscationPass]) -> tup
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         if path.suffix == ".py":
-            reports.append(_protect_module(path, dest, passes))
+            reports.append(_protect_module(path, dest, passes, guards.get(path, set())))
         else:
             shutil.copy2(path, dest)
     return tuple(reports)

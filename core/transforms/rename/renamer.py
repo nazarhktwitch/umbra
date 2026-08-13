@@ -5,10 +5,12 @@ from __future__ import annotations
 import ast
 
 from core.transforms.base import ObfuscationPass, TransformContext
+from core.transforms.names import NameGenerator, collect_identifiers
 
 _RISKY_CALLS = frozenset({"eval", "exec", "compile", "globals", "locals", "vars", "__import__"})
 _LOCKED_PARAMS = frozenset({"self", "cls"})
 _COMP_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_MODULE_DUNDERS = frozenset({"__all__", "__version__", "__author__", "__license__", "__doc__"})
 
 
 class _Scope:
@@ -25,23 +27,100 @@ class _Scope:
 
 
 class _Binder:
-    """Collects bindings and decides which local names get renamed."""
+    """Collects bindings and decides which names get renamed."""
 
     def __init__(self, context: TransformContext) -> None:
         self.context = context
         self.root = _Scope("module", None)
         self.scope_for: dict[int, _Scope] = {}
-        self._counter = 0
+        self.names = NameGenerator(set())
+        self._guards: set[str] = set()
+        self._all_exported: set[str] = set()
 
     def run(self, module: ast.Module) -> None:
+        self._guards = set(self.context.reserved)
+        self._all_exported = self._collect_all(module)
+        self.names = NameGenerator(set(collect_identifiers(module)) | self._guards)
+        self._prebind_module(module.body)
         self._body(module.body, self.root)
 
-    def _fresh(self) -> str:
-        self._counter += 1
-        return f"_v{self._counter}"
+    def _prebind_module(self, statements: list[ast.stmt]) -> None:
+        """Bind all module-level targets before resolving any reference.
 
-    def _eligible(self, scope: _Scope) -> bool:
-        return scope.kind in ("function", "comp") and not scope.locked
+        Renaming must be order-independent: a module-level function referenced
+        by an earlier definition must already have its rename resolved.
+        """
+        for statement in statements:
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self._bind_name(self.root, statement.name)
+            elif isinstance(statement, ast.ClassDef):
+                self._bind_name(self.root, statement.name, eligible=False)
+            elif isinstance(statement, ast.Assign):
+                for target in statement.targets:
+                    self._bind_target(target, self.root)
+            elif isinstance(statement, (ast.AnnAssign, ast.AugAssign)):
+                if isinstance(statement.target, ast.Name):
+                    self._bind_target(statement.target, self.root)
+            elif isinstance(statement, (ast.For, ast.AsyncFor)):
+                self._bind_target(statement.target, self.root)
+                self._prebind_module(statement.body)
+                self._prebind_module(statement.orelse)
+            elif isinstance(statement, (ast.With, ast.AsyncWith)):
+                for item in statement.items:
+                    if item.optional_vars is not None:
+                        self._bind_target(item.optional_vars, self.root)
+                self._prebind_module(statement.body)
+            elif isinstance(statement, ast.ExceptHandler):
+                self._prebind_module(statement.body)
+            elif isinstance(statement, (ast.If, ast.Try, ast.TryStar)):
+                body = statement.body
+                if body:
+                    self._prebind_module(body)
+                orelse = statement.orelse
+                if orelse:
+                    self._prebind_module(orelse)
+                handlers = getattr(statement, "handlers", None)
+                if handlers:
+                    for handler in handlers:
+                        self._prebind_module(handler.body)
+                finalbody = getattr(statement, "finalbody", None)
+                if finalbody:
+                    self._prebind_module(finalbody)
+            elif isinstance(statement, ast.Import):
+                for alias in statement.names:
+                    self._bind_import(self.root, alias.asname or alias.name.split(".")[0])
+            elif isinstance(statement, ast.ImportFrom) and not (
+                len(statement.names) == 1 and statement.names[0].name == "*"
+            ):
+                for alias in statement.names:
+                    self._bind_import(self.root, alias.asname or alias.name)
+
+    def _collect_all(self, module: ast.Module) -> set[str]:
+        """Names listed in an ``__all__`` assignment, which must never be renamed."""
+        exported: set[str] = set()
+        for statement in module.body:
+            if (
+                isinstance(statement, ast.Assign)
+                and len(statement.targets) == 1
+                and isinstance(statement.targets[0], ast.Name)
+                and statement.targets[0].id == "__all__"
+            ):
+                for element in ast.walk(statement.value):
+                    if isinstance(element, ast.Constant) and isinstance(element.value, str):
+                        exported.add(element.value)
+        return exported
+
+    def _fresh(self) -> str:
+        return self.names.fresh_private()
+
+    def _eligible(self, scope: _Scope, name: str) -> bool:
+        if scope.locked:
+            return False
+        if scope.kind == "module":
+            if name.startswith("_") or name in _MODULE_DUNDERS:
+                return False
+            return name not in self._guards and name not in self._all_exported
+        return scope.kind in ("function", "comp")
 
     def _nearest_named_scope(self, scope: _Scope) -> _Scope:
         current: _Scope | None = scope
@@ -52,13 +131,18 @@ class _Binder:
     def _bind_name(self, scope: _Scope, name: str, eligible: bool | None = None) -> None:
         if name in scope.skip_bind:
             return
-        if name.startswith("_") or name in scope.bound:
+        if name.startswith("_"):
             scope.bound.add(name)
             return
+        if name in scope.bound:
+            return
         scope.bound.add(name)
-        decided = self._eligible(scope) if eligible is None else eligible
+        decided = self._eligible(scope, name) if eligible is None else eligible
         if decided:
-            scope.renames[name] = self._fresh()
+            new = self._fresh()
+            scope.renames[name] = new
+            if scope.kind == "module":
+                self.context.entries[name] = new
 
     def _bind_target(self, target: ast.AST, scope: _Scope) -> None:
         if isinstance(target, ast.Name):
@@ -127,11 +211,17 @@ class _Binder:
     @staticmethod
     def _is_risky(node: ast.AST) -> bool:
         for sub in ast.walk(node):
-            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id in _RISKY_CALLS:
+            if (
+                isinstance(sub, ast.Call)
+                and isinstance(sub.func, ast.Name)
+                and sub.func.id in _RISKY_CALLS
+            ):
                 return True
         return False
 
-    def _visit_args_defaults(self, node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _Scope) -> None:
+    def _visit_args_defaults(
+        self, node: ast.FunctionDef | ast.AsyncFunctionDef, scope: _Scope
+    ) -> None:
         for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
             if arg.annotation is not None:
                 self._process(arg.annotation, scope)
@@ -186,6 +276,11 @@ class _Binder:
             self.scope_for[id(node)] = locked
             self._process(node.body, locked)
             return {}
+        for default in node.args.defaults:
+            self._process(default, scope)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self._process(kw_default, scope)
         func_scope = _Scope("function", scope)
         self.scope_for[id(node)] = func_scope
         nested = scope.kind == "function"
@@ -195,7 +290,7 @@ class _Binder:
         return param_map
 
     def _classdef(self, node: ast.ClassDef, scope: _Scope) -> None:
-        self._bind_name(scope, node.name)
+        self._bind_name(scope, node.name, eligible=False)
         for decorator in node.decorator_list:
             self._process(decorator, scope)
         for base in node.bases:
@@ -206,7 +301,9 @@ class _Binder:
         self.scope_for[id(node)] = class_scope
         self._body(node.body, class_scope)
 
-    def _comp(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, scope: _Scope) -> None:
+    def _comp(
+        self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, scope: _Scope
+    ) -> None:
         comp_scope = _Scope("comp", scope)
         self.scope_for[id(node)] = comp_scope
         for generator in node.generators:
@@ -240,7 +337,11 @@ class _Binder:
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 self._bind_target(target, scope)
-            if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Lambda):
+            if (
+                len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Lambda)
+            ):
                 scope.funcs[node.targets[0].id] = self._lambda(node.value, scope)
             else:
                 self._process(node.value, scope)
@@ -395,6 +496,11 @@ class _Rewriter(ast.NodeTransformer):
         return node
 
     def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
         scope = self.scope_for.get(id(node))
         if scope is None:
             self.generic_visit(node)
@@ -506,10 +612,13 @@ class _Rewriter(ast.NodeTransformer):
 
 
 class RenamePass(ObfuscationPass):
-    """Rename local names and parameters of nested functions.
+    """Rename local names, parameters, and module-level functions.
 
-    Module-level names, attributes, dunder methods, names starting with an
-    underscore, and introspection-heavy functions are left untouched.
+    Module-level functions (including ``main``) are renamed along with local
+    names and parameters. Classes, module-level attributes, dunder methods,
+    underscore-prefixed names, and introspection-heavy functions are left
+    untouched: class names are observable through name mangling, ``__name__``,
+    ``__qualname__``, and the MRO.
     """
 
     name = "rename"

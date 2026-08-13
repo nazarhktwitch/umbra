@@ -12,10 +12,10 @@ import ast
 import base64
 
 from core.transforms.base import ObfuscationPass, TransformContext
+from core.transforms.names import NameGenerator, collect_identifiers
 
-_HELPER_NAME = "_umbra_decode"
 _HELPER_BODY = (
-    "def _umbra_decode(payload):\n"
+    "def {name}(payload):\n"
     "    import base64\n"
     "    return base64.b64decode(payload.encode('utf-8')).decode('utf-8')\n"
 )
@@ -32,13 +32,14 @@ def _is_plain_string(node: ast.AST) -> bool:
 class _StringRewriter(ast.NodeTransformer):
     """Rewrites plain string constants into decoder calls."""
 
-    def __init__(self) -> None:
+    def __init__(self, helper_name: str) -> None:
+        self.helper_name = helper_name
         self._in_annotation = 0
         self._skip = False
 
     def _protect(self, value: str) -> ast.Call:
         return ast.Call(
-            func=ast.Name(id=_HELPER_NAME, ctx=ast.Load()),
+            func=ast.Name(id=self.helper_name, ctx=ast.Load()),
             args=[ast.Constant(value=_encode(value))],
             keywords=[],
         )
@@ -188,8 +189,9 @@ class StringProtectPass(ObfuscationPass):
     name = "strings"
 
     def transform(self, module: ast.Module, context: TransformContext) -> None:
-        rewriter = _StringRewriter()
+        helper_name = NameGenerator(collect_identifiers(module)).fresh()
+        rewriter = _StringRewriter(helper_name)
         rewriter.visit(module)
-        helper = ast.parse(_HELPER_BODY).body
+        helper = ast.parse(_HELPER_BODY.format(name=helper_name)).body
         _insert_after_prelude(module, helper)
         ast.fix_missing_locations(module)

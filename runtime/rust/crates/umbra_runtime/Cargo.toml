@@ -8,3 +8,6 @@ description = "Umbra native VM executor."
 [lib]
 name = "umbra_runtime"
 crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.22", features = ["extension-module"] }

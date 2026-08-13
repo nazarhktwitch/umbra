@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import typer
 
 from core.analyzer import scan_path
+from core.packager import build_encrypted
 from core.pipeline import protect_path
+from core.transforms.arithmetic import ArithmeticPass
 from core.transforms.base import ObfuscationPass
+from core.transforms.constants import ConstantsPass
+from core.transforms.control_flow import ControlFlowPass
 from core.transforms.identity import IdentityPass
+from core.transforms.junk import JunkPass
+from core.transforms.optin import OptInPass
 from core.transforms.rename.renamer import RenamePass
+from core.transforms.split import SplitPass
 from core.transforms.strings.string_protect import StringProtectPass
+from core.transforms.vm import VMPass
+from plugins import load_one
 
 app = typer.Typer(
     name="umbra",
@@ -21,17 +31,41 @@ app = typer.Typer(
 
 
 def _build_passes(
-    no_rename: bool,
-    no_strings: bool,
     identity: bool,
+    no_arithmetic: bool,
+    no_constants: bool,
+    no_strings: bool,
+    no_junk: bool,
+    no_control_flow: bool,
+    no_split: bool,
+    no_rename: bool,
+    no_vm: bool = False,
+    plugins: list[str] | None = None,
+    deep_funcs: list[str] | None = None,
 ) -> list[ObfuscationPass]:
     if identity:
         return [IdentityPass()]
     passes: list[ObfuscationPass] = []
-    if not no_rename:
-        passes.append(RenamePass())
+    if not no_arithmetic:
+        passes.append(ArithmeticPass())
+    if not no_constants:
+        passes.append(ConstantsPass())
     if not no_strings:
         passes.append(StringProtectPass())
+    if not no_junk:
+        passes.append(JunkPass())
+    if not no_control_flow:
+        passes.append(ControlFlowPass())
+    if not no_split:
+        passes.append(SplitPass())
+    if not no_rename:
+        passes.append(RenamePass())
+    if not no_vm:
+        passes.append(VMPass())
+    for name in plugins or []:
+        passes.append(load_one(name))
+    if deep_funcs:
+        passes = [OptInPass(set(deep_funcs))] + passes
     return passes or [IdentityPass()]
 
 
@@ -47,30 +81,110 @@ def protect(
         "-o",
         help="Directory to write the protected build to.",
     ),
-    no_rename: bool = typer.Option(
+    no_arithmetic: bool = typer.Option(
         False,
-        "--no-rename",
-        help="Disable name renaming.",
+        "--no-arithmetic",
+        help="Disable arithmetic encoding.",
+    ),
+    no_constants: bool = typer.Option(
+        False,
+        "--no-constants",
+        help="Disable constant protection.",
     ),
     no_strings: bool = typer.Option(
         False,
         "--no-strings",
         help="Disable string protection.",
     ),
+    no_junk: bool = typer.Option(
+        False,
+        "--no-junk",
+        help="Disable junk code injection.",
+    ),
+    no_control_flow: bool = typer.Option(
+        False,
+        "--no-control-flow",
+        help="Disable control-flow obfuscation.",
+    ),
+    no_split: bool = typer.Option(
+        False,
+        "--no-split",
+        help="Disable function splitting.",
+    ),
+    no_rename: bool = typer.Option(
+        False,
+        "--no-rename",
+        help="Disable name renaming.",
+    ),
+    no_vm: bool = typer.Option(
+        False,
+        "--no-vm",
+        help="Disable bytecode VM compilation.",
+    ),
     identity: bool = typer.Option(
         False,
         "--identity",
         help="Parse and re-emit without any transformation.",
+    ),
+    plugin: list[str] = typer.Option(
+        [],
+        "--plugin",
+        help="Load an installed umbra.passes plugin by name (repeatable).",
+    ),
+    deep_funcs: list[str] = typer.Option(
+        [],
+        "--deep-funcs",
+        help="Opt top-level function names into deep protection (repeatable).",
+    ),
+    embed_encrypted: bool = typer.Option(
+        False,
+        "--embed-encrypted",
+        help="Seal non-entry modules with AEAD and ship an import-time loader.",
+    ),
+    key_file: Path | None = typer.Option(
+        None,
+        "--key",
+        help="Reuse a 32-byte AES key file for a reproducible encrypted build.",
     ),
 ) -> None:
     """Protect a Python source tree."""
     if not source.is_dir():
         typer.echo(f"error: source is not a directory: {source}", err=True)
         raise typer.Exit(code=2)
-    reports = protect_path(source, output, _build_passes(no_rename, no_strings, identity))
+    reports = protect_path(
+        source,
+        output,
+        _build_passes(
+            identity,
+            no_arithmetic,
+            no_constants,
+            no_strings,
+            no_junk,
+            no_control_flow,
+            no_split,
+            no_rename,
+            no_vm,
+            plugin,
+            deep_funcs,
+        ),
+    )
+    manifest: dict[str, dict[str, str]] = {}
     for report in reports:
         rel = report.source.relative_to(source)
+        manifest[str(rel)] = report.entries
         typer.echo(f"protected {rel}")
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "umbra.manifest.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"
+    )
+    if embed_encrypted:
+        key = key_file.read_bytes() if key_file is not None else None
+        entries = frozenset(
+            str(report.output.relative_to(output)) for report in reports if report.is_entry
+        )
+        sealed = build_encrypted(output, key, entries)
+        entry_count = len(sealed.modules) - sealed.sealed_count
+        typer.echo(f"sealed {sealed.sealed_count} module(s), kept {entry_count} entry point(s)")
     typer.echo(f"wrote {len(reports)} module(s) to {output}")
 
 
@@ -96,9 +210,7 @@ def analyze(
         for finding in scan.findings:
             rel = scan.source.relative_to(root)
             typer.echo(f"{rel}:{finding.line} {finding.kind}: {finding.detail}")
-    typer.echo(
-        f"{len(findings)} finding(s) across {len(scans)} module(s)"
-    )
+    typer.echo(f"{len(findings)} finding(s) across {len(scans)} module(s)")
 
 
 if __name__ == "__main__":

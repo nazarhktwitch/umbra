@@ -30,9 +30,7 @@ def _run(
 
 def test_cli_protect_example_end_to_end(tmp_path: Path) -> None:
     out = tmp_path / "dist"
-    result = _run(
-        [sys.executable, "-m", "cli.main", "protect", str(EXAMPLE), "--output", str(out)]
-    )
+    result = _run([sys.executable, "-m", "cli.main", "protect", str(EXAMPLE), "--output", str(out)])
     assert result.returncode == 0, result.stdout + result.stderr
     assert "protected main.py" in result.stdout
     assert (out / "main.py").exists()
@@ -47,7 +45,15 @@ def test_cli_protect_example_end_to_end(tmp_path: Path) -> None:
 def test_cli_protect_rejects_missing_source(tmp_path: Path) -> None:
     missing = tmp_path / "nope"
     result = _run(
-        [sys.executable, "-m", "cli.main", "protect", str(missing), "--output", str(tmp_path / "dist")]
+        [
+            sys.executable,
+            "-m",
+            "cli.main",
+            "protect",
+            str(missing),
+            "--output",
+            str(tmp_path / "dist"),
+        ]
     )
     assert result.returncode != 0
     assert "not a directory" in result.stderr
@@ -69,7 +75,9 @@ def test_cli_flags_select_passes(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     identity_text = (out_identity / "main.py").read_text(encoding="utf-8")
-    assert "_umbra_decode" not in identity_text
+    assert "import base64" not in identity_text
+    assert "def greet" in identity_text
+    assert "Hello" in identity_text
 
     out_none = tmp_path / "dist_none"
     result = _run(
@@ -87,7 +95,6 @@ def test_cli_flags_select_passes(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     none_text = (out_none / "main.py").read_text(encoding="utf-8")
-    assert "_umbra_decode" not in none_text
     assert "GREETING" in none_text
 
     out_default = tmp_path / "dist_default"
@@ -104,14 +111,52 @@ def test_cli_flags_select_passes(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     default_text = (out_default / "main.py").read_text(encoding="utf-8")
-    assert "_umbra_decode" in default_text
+    assert default_text != identity_text
+    assert "import base64" in default_text
+    assert "Hello" not in default_text
+
+    original = _run([sys.executable, str(EXAMPLE / "main.py")])
+    protected = _run([sys.executable, str(out_default / "main.py")])
+    assert original.returncode == 0, original.stderr
+    assert protected.returncode == 0, protected.stderr
+    assert original.stdout == protected.stdout
+
+
+def test_cli_flags_disable_new_passes_e2e(tmp_path: Path) -> None:
+    out = tmp_path / "dist"
+    result = _run(
+        [
+            sys.executable,
+            "-m",
+            "cli.main",
+            "protect",
+            str(EXAMPLE),
+            "--output",
+            str(out),
+            "--no-constants",
+            "--no-junk",
+            "--no-control-flow",
+            "--no-split",
+            "--no-rename",
+            "--no-strings",
+        ]
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = (out / "main.py").read_text(encoding="utf-8")
+    assert "import base64" not in text
+    assert "GREETING" in text
+    assert "def greet" in text
+
+    original = _run([sys.executable, str(EXAMPLE / "main.py")])
+    protected = _run([sys.executable, str(out / "main.py")])
+    assert original.returncode == 0, original.stderr
+    assert protected.returncode == 0, protected.stderr
+    assert original.stdout == protected.stdout
 
 
 def test_cli_protected_output_runs_identically(tmp_path: Path) -> None:
     out = tmp_path / "dist"
-    result = _run(
-        [sys.executable, "-m", "cli.main", "protect", str(EXAMPLE), "--output", str(out)]
-    )
+    result = _run([sys.executable, "-m", "cli.main", "protect", str(EXAMPLE), "--output", str(out)])
     assert result.returncode == 0, result.stdout + result.stderr
     original = _run([sys.executable, str(EXAMPLE / "main.py")])
     protected = _run([sys.executable, str(out / "main.py")])
