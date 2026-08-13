@@ -1,4 +1,4 @@
-"""End-to-end tests for the ``umbra protect`` CLI (identity pipeline)."""
+"""End-to-end tests for the ``umbra protect`` CLI."""
 
 from __future__ import annotations
 
@@ -51,6 +51,73 @@ def test_cli_protect_rejects_missing_source(tmp_path: Path) -> None:
     )
     assert result.returncode != 0
     assert "not a directory" in result.stderr
+
+
+def test_cli_flags_select_passes(tmp_path: Path) -> None:
+    out_identity = tmp_path / "dist_identity"
+    result = _run(
+        [
+            sys.executable,
+            "-m",
+            "cli.main",
+            "protect",
+            str(EXAMPLE),
+            "--output",
+            str(out_identity),
+            "--identity",
+        ]
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    identity_text = (out_identity / "main.py").read_text(encoding="utf-8")
+    assert "_umbra_decode" not in identity_text
+
+    out_none = tmp_path / "dist_none"
+    result = _run(
+        [
+            sys.executable,
+            "-m",
+            "cli.main",
+            "protect",
+            str(EXAMPLE),
+            "--output",
+            str(out_none),
+            "--no-rename",
+            "--no-strings",
+        ]
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    none_text = (out_none / "main.py").read_text(encoding="utf-8")
+    assert "_umbra_decode" not in none_text
+    assert "GREETING" in none_text
+
+    out_default = tmp_path / "dist_default"
+    result = _run(
+        [
+            sys.executable,
+            "-m",
+            "cli.main",
+            "protect",
+            str(EXAMPLE),
+            "--output",
+            str(out_default),
+        ]
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    default_text = (out_default / "main.py").read_text(encoding="utf-8")
+    assert "_umbra_decode" in default_text
+
+
+def test_cli_protected_output_runs_identically(tmp_path: Path) -> None:
+    out = tmp_path / "dist"
+    result = _run(
+        [sys.executable, "-m", "cli.main", "protect", str(EXAMPLE), "--output", str(out)]
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    original = _run([sys.executable, str(EXAMPLE / "main.py")])
+    protected = _run([sys.executable, str(out / "main.py")])
+    assert original.returncode == 0, original.stderr
+    assert protected.returncode == 0, protected.stderr
+    assert original.stdout == protected.stdout
 
 
 def test_example_differential(tmp_path: Path) -> None:
