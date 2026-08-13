@@ -1,0 +1,10 @@
+[package]
+name = "umbra_runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Umbra native VM executor."
+
+[lib]
+name = "umbra_runtime"
+crate-type = ["cdylib", "rlib"]
