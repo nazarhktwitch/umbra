@@ -63,6 +63,13 @@ More: [Usage & CLI options](#usage--cli-options)
   (`runtime/rust`, via `PyO3`)
 - Encrypted code objects: non-entry modules sealed with AES-256-GCM (AEAD) and
   decrypted by a generated loader at import time
+- Sealed string literals: `--strings-encrypt` seals individual string literals
+  with AES-256-GCM instead of base64
+- Import aliasing: `--import-alias` rewrites `import time` to
+  `import time as _<gibberish>` and every use along with it, so calls like
+  `time.sleep(...)` lose their meaning in the output
+- Manifest opt-out: `--no-manifest` skips writing `umbra.manifest.json` so the
+  rename map never ships with release builds
 - Reproducible builds: `--seed` makes the output deterministic, so the same
   input + seed always yields byte-identical output (a different seed diversifies it)
 - One-file output: `--onefile` embeds every sealed module into a single
