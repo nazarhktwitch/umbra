@@ -8,7 +8,7 @@ from pathlib import Path
 import typer
 
 from core.analyzer import scan_path
-from core.packager import build_encrypted
+from core.packager import build_encrypted, build_onefile
 from core.pipeline import protect_path
 from core.transforms.arithmetic import ArithmeticPass
 from core.transforms.base import ObfuscationPass
@@ -141,10 +141,25 @@ def protect(
         "--embed-encrypted",
         help="Seal non-entry modules with AEAD and ship an import-time loader.",
     ),
+    onefile: bool = typer.Option(
+        False,
+        "--onefile",
+        help="Emit a single self-contained runnable script (no manifest or loader files).",
+    ),
+    onefile_name: str = typer.Option(
+        "",
+        "--onefile-name",
+        help="File name (without .py) for the one-file build; defaults to the source dir name.",
+    ),
     key_file: Path | None = typer.Option(
         None,
         "--key",
         help="Reuse a 32-byte AES key file for a reproducible encrypted build.",
+    ),
+    seed: int | None = typer.Option(
+        None,
+        "--seed",
+        help="Seed for a reproducible build; same seed + same input yields identical output.",
     ),
 ) -> None:
     """Protect a Python source tree."""
@@ -167,22 +182,33 @@ def protect(
             plugin,
             deep_funcs,
         ),
+        seed=seed,
     )
+    output.mkdir(parents=True, exist_ok=True)
+    entries = frozenset(
+        str(report.output.relative_to(output)) for report in reports if report.is_entry
+    )
+    if onefile:
+        build_onefile(
+            output,
+            name=onefile_name or source.name.strip("_ "),
+            key=key_file.read_bytes() if key_file is not None else None,
+            entries=entries,
+            seed=seed,
+        )
+        typer.echo(f"wrote one-file build {source.name}.py to {output}")
+        return
     manifest: dict[str, dict[str, str]] = {}
     for report in reports:
         rel = report.source.relative_to(source)
         manifest[str(rel)] = report.entries
         typer.echo(f"protected {rel}")
-    output.mkdir(parents=True, exist_ok=True)
     (output / "umbra.manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"
     )
     if embed_encrypted:
         key = key_file.read_bytes() if key_file is not None else None
-        entries = frozenset(
-            str(report.output.relative_to(output)) for report in reports if report.is_entry
-        )
-        sealed = build_encrypted(output, key, entries)
+        sealed = build_encrypted(output, key, entries, seed=seed)
         entry_count = len(sealed.modules) - sealed.sealed_count
         typer.echo(f"sealed {sealed.sealed_count} module(s), kept {entry_count} entry point(s)")
     typer.echo(f"wrote {len(reports)} module(s) to {output}")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import random
 import shutil
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -86,15 +87,22 @@ def _protect_module(
 
 
 def protect_path(
-    src: Path, out: Path, passes: Sequence[ObfuscationPass]
+    src: Path,
+    out: Path,
+    passes: Sequence[ObfuscationPass],
+    seed: int | None = None,
 ) -> tuple[ModuleReport, ...]:
     """Protect every file under ``src`` into ``out``.
 
     ``.py`` files go through the pass pipeline; every other file is copied
-    verbatim. Returns one report per protected module.
+    verbatim. Returns one report per protected module. Pass ``seed`` to make
+    the build reproducible (and to vary between seeds) by seeding the global
+    ``random`` stream used by the transforms.
     """
     if not src.is_dir():
         raise ValueError(f"source is not a directory: {src}")
+    if seed is not None:
+        random.seed(seed)
     reports: list[ModuleReport] = []
     guards = collect_reference_guards(src)
     for path in sorted(src.rglob("*")):

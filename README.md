@@ -62,6 +62,10 @@ More: [Usage & CLI options](#usage--cli-options)
   (`runtime/rust`, via `PyO3`)
 - Encrypted code objects: non-entry modules sealed with AES-256-GCM (AEAD) and
   decrypted by a generated loader at import time
+- Reproducible builds: `--seed` makes the output deterministic, so the same
+  input + seed always yields byte-identical output (a different seed diversifies it)
+- One-file output: `--onefile` embeds every sealed module into a single
+  self-contained script with no manifest, loader, or `.umbra` files left behind
 - Graceful degradation: functions that can't be safely transformed fall back to
   a weaker protection level instead of breaking
 - Per-function opt-in: choose which functions get deep protection via a
@@ -93,6 +97,9 @@ Key `protect` options (from `cli/main.py`):
 - `--deep-funcs <name>`: opt top-level function names into deep protection (repeatable).
 - `--embed-encrypted`: seal non-entry modules with AEAD and ship an import-time loader.
 - `--key <file>`: reuse a 32-byte AES key file for a reproducible encrypted build.
+- `--seed <int>`: seed the build for deterministic, reproducible output.
+- `--onefile`: emit a single self-contained runnable script (no manifest or loader files).
+- `--onefile-name <name>`: file name (without `.py`) for the one-file build.
 
 `analyze` scans a project for constructs that resist protection and prints findings:
 
@@ -119,6 +126,20 @@ umbra protect ./src --embed-encrypted --key ./build.key -o ./dist
 
 ```console
 umbra protect ./src --deep-funcs compute_secret --deep-funcs process_payment
+```
+
+- Reproducible, seeded builds (same seed + same input => identical output):
+
+```console
+umbra protect ./src --seed 42 -o ./dist
+```
+
+- A single self-contained runnable script (leaves no manifest/loader/`.umbra`
+  files behind):
+
+```console
+umbra protect ./src --onefile --onefile-name app
+python dist/app.py
 ```
 
 ## Build from source / Development

@@ -61,14 +61,24 @@ def new_nonce() -> bytes:
     return secrets.token_bytes(_NONCE_LENGTH)
 
 
-def encrypt(key: bytes, data: bytes, *, aad: bytes | None = None) -> bytes:
+def encrypt(
+    key: bytes,
+    data: bytes,
+    *,
+    aad: bytes | None = None,
+    nonce: bytes | None = None,
+) -> bytes:
     """Seal ``data`` with AES-256-GCM.
 
     The nonce is prepended to the ciphertext (tag is appended by the AEAD
-    scheme). ``aad`` authenticates but does not encrypt.
+    scheme). ``aad`` authenticates but does not encrypt. Pass an explicit
+    ``nonce`` (12 bytes) for reproducible builds; otherwise a fresh CSPRNG
+    nonce is drawn.
     """
     _check_key_material(key)
-    nonce = new_nonce()
+    nonce = nonce or new_nonce()
+    if len(nonce) != _NONCE_LENGTH:
+        raise CryptoError("AES-256-GCM nonces must be exactly 12 bytes")
     ciphertext = AESGCM(key).encrypt(nonce, data, aad)
     return SealedBytes(nonce=nonce, ciphertext=ciphertext).to_bytes()
 
@@ -83,9 +93,15 @@ def decrypt(key: bytes, payload: bytes, *, aad: bytes | None = None) -> bytes:
         raise CryptoError("sealed payload failed authentication") from exc
 
 
-def encrypt_source(key: bytes, source: str, *, aad: bytes | None = None) -> bytes:
+def encrypt_source(
+    key: bytes,
+    source: str,
+    *,
+    aad: bytes | None = None,
+    nonce: bytes | None = None,
+) -> bytes:
     """Encrypt a module's textual source."""
-    return encrypt(key, source.encode("utf-8"), aad=aad)
+    return encrypt(key, source.encode("utf-8"), aad=aad, nonce=nonce)
 
 
 def decrypt_source(key: bytes, payload: bytes, *, aad: bytes | None = None) -> str:

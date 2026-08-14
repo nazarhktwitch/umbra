@@ -117,7 +117,7 @@ class _Binder:
         if scope.locked:
             return False
         if scope.kind == "module":
-            if name.startswith("_") or name in _MODULE_DUNDERS:
+            if name.startswith("__") or name in _MODULE_DUNDERS:
                 return False
             return name not in self._guards and name not in self._all_exported
         return scope.kind in ("function", "comp")
@@ -131,7 +131,7 @@ class _Binder:
     def _bind_name(self, scope: _Scope, name: str, eligible: bool | None = None) -> None:
         if name in scope.skip_bind:
             return
-        if name.startswith("_"):
+        if name.startswith("__"):
             scope.bound.add(name)
             return
         if name in scope.bound:

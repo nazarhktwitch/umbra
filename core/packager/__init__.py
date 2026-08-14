@@ -14,13 +14,15 @@ import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core.crypto import encrypt_source, new_key
+from core.crypto import encrypt_source
 from core.parser import has_entry_guard
 
 __all__ = [
     "LoaderReport",
+    "OneFileReport",
     "PackagedModule",
     "build_encrypted",
+    "build_onefile",
     "encrypt_modules",
     "install_loader",
 ]
@@ -115,6 +117,113 @@ def install() -> None:
 install()
 """
 
+_ONEFILE_TEMPLATE = """\
+\"\"\"Umbra one-file build (generated). Do not edit.
+
+A single self-contained script: every module travels as an AEAD-sealed blob
+embedded below and is rehydrated in-memory by the bundled loader, then the
+entry point runs as ``__main__``. Run it with ``python FILE_NAME.py``.
+\"\"\"
+
+from __future__ import annotations
+
+import base64
+import builtins as _builtins
+import hashlib
+import importlib.util
+import sys
+from importlib.abc import Loader, MetaPathFinder
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+__all__ = []
+
+_SALT = bytes.fromhex("SALT_HEX")
+_MASKED = base64.b64decode("MASKED_B64")
+_ENTRY = ENTRY_FULLNAME
+_EMBED_BLOCK
+_PKG_STMT
+
+
+def _key() -> bytes:
+    pad = hashlib.sha256(_SALT + b"umbra-key-pad").digest()
+    return bytes(left ^ right for left, right in zip(_MASKED, pad))
+
+
+def _decode(payload: bytes, aad: bytes) -> bytes:
+    nonce = payload[:12]
+    try:
+        return AESGCM(_key()).decrypt(nonce, payload[12:], aad)
+    except InvalidTag as exc:
+        raise ImportError("umbra: module failed authentication") from exc
+
+
+class _UmbraLoader(Loader):
+    def __init__(self, fullname: str) -> None:
+        self.fullname = fullname
+
+    def create_module(self, spec) -> None:
+        return None
+
+    def exec_module(self, module) -> None:
+        blob = _EMBED[self.fullname]
+        code = compile(_decode(blob, self.fullname.encode("utf-8")), self.fullname, "exec")
+        exec(code, module.__dict__)
+
+
+class _UmbraFinder(MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in _EMBED:
+            is_package = fullname in _PKG_FULLNAMES
+            spec = importlib.util.spec_from_loader(
+                fullname, _UmbraLoader(fullname), is_package=is_package
+            )
+            if is_package:
+                spec.submodule_search_locations = []
+            return spec
+        return None
+
+
+def install() -> None:
+    if not any(isinstance(finder, _UmbraFinder) for finder in sys.meta_path):
+        sys.meta_path.insert(0, _UmbraFinder())
+
+
+install()
+
+
+def _main() -> None:
+    _src = _decode(_EMBED[_ENTRY], _ENTRY.encode("utf-8"))
+    _code = compile(_src, _ENTRY, "exec")
+    _ns = _builtins.__dict__.copy()
+    _ns.update(
+        {
+            "__name__": "__main__",
+            "__file__": __file__,
+            "__cached__": None,
+            "__package__": "",
+            "__spec__": None,
+            "__loader__": None,
+        }
+    )
+    exec(_code, _ns)
+
+
+if __name__ == "__main__":
+    _main()
+"""
+
+
+def _map_block(embedded: dict[str, bytes]) -> str:
+    """Render the ``fullname -> sealed blob`` map as a Python literal."""
+    lines = []
+    for fullname, blob in sorted(embedded.items()):
+        blob_literal = base64.b64encode(blob).decode("ascii")
+        lines.append(f"    {fullname!r}: base64.b64decode({blob_literal!r}),")
+    body = "\n".join(lines)
+    return f"_EMBED = {{\n{body}\n}}"
+
 
 @dataclass(frozen=True)
 class PackagedModule:
@@ -129,6 +238,7 @@ class LoaderReport:
     """Summary of a produced encrypted build."""
 
     key: bytes
+    salt: bytes
     modules: list[PackagedModule] = field(default_factory=list)
 
     @property
@@ -136,14 +246,45 @@ class LoaderReport:
         return sum(1 for module in self.modules if module.encrypted)
 
 
-def install_loader(output: Path, key: bytes) -> None:
+@dataclass(frozen=True)
+class OneFileReport:
+    """Summary of a produced one-file build."""
+
+    key: bytes
+    salt: bytes
+    entry: str
+    embedded: tuple[str, ...]
+
+
+def _seed_bytes(seed: int | None, label: bytes, size: int) -> bytes:
+    if seed is None:
+        return secrets.token_bytes(size)
+    return hashlib.sha256(f"{seed}:{label.decode('ascii')}".encode()).digest()[:size]
+
+
+def _derive_key(seed: int | None, key: bytes | None) -> bytes:
+    return key if key is not None else _seed_bytes(seed, b"umbra-key", 32)
+
+
+def _derive_salt(seed: int | None, salt: bytes | None) -> bytes:
+    return salt if salt is not None else _seed_bytes(seed, b"umbra-salt", 16)
+
+
+def _derive_nonce(seed: int | None, fullname: str) -> bytes | None:
+    if seed is None:
+        return None
+    return hashlib.sha256(f"{seed}:nonce:{fullname}".encode()).digest()[:12]
+
+
+def install_loader(output: Path, key: bytes, salt: bytes | None = None) -> None:
     """Write the loader and its boot hook into ``output`` storing ``key``.
 
     The key is not embedded verbatim: it is XORed with a one-time pad derived
     from a random salt, so a casual string scan does not reveal it. The loader
-    reconstructs the same key at import time.
+    reconstructs the same key at import time. Pass ``salt`` to make the salt
+    (and therefore the loader bytes) reproducible.
     """
-    salt = secrets.token_bytes(16)
+    salt = _derive_salt(None, salt)
     pad = hashlib.sha256(salt + _PAD_LABEL).digest()
     masked = bytes(left ^ right for left, right in zip(key, pad, strict=True))
     loader = _TEMPLATE.replace("SALT_HEX", salt.hex()).replace(
@@ -164,6 +305,7 @@ def encrypt_modules(
     output: Path,
     key: bytes,
     entries: frozenset[str] = frozenset(),
+    seed: int | None = None,
 ) -> list[PackagedModule]:
     """Seal every non-entry ``.py`` module under ``output`` in place.
 
@@ -177,12 +319,14 @@ def encrypt_modules(
         if path.name in {_LOADER_PY, _SITECUSTOMIZE_PY}:
             continue
         source = path.read_text(encoding="utf-8")
+        fullname = _fullname(rel)
+        nonce = _derive_nonce(seed, fullname)
         if str(rel) in entries or has_entry_guard(source):
             _boot_entry(path)
             packaged.append(PackagedModule(rel=rel, encrypted=False))
             continue
         sealed = output / rel.with_suffix(_SUFFIX)
-        sealed.write_bytes(encrypt_source(key, source, aad=_fullname(rel).encode("utf-8")))
+        sealed.write_bytes(encrypt_source(key, source, aad=fullname.encode("utf-8"), nonce=nonce))
         path.unlink()
         packaged.append(PackagedModule(rel=rel.with_suffix(_SUFFIX), encrypted=True))
     return packaged
@@ -192,6 +336,7 @@ def build_encrypted(
     out: Path,
     key: bytes | None = None,
     entries: frozenset[str] = frozenset(),
+    seed: int | None = None,
 ) -> LoaderReport:
     """Seal an existing protected tree in place.
 
@@ -200,10 +345,11 @@ def build_encrypted(
     report holding the key and per-module fate. ``entries`` is the set of
     original-relative module paths that must stay executable entry points.
     """
-    key = key or new_key()
-    install_loader(out, key)
-    modules = encrypt_modules(out, key, entries)
-    return LoaderReport(key=key, modules=modules)
+    key = _derive_key(seed, key)
+    salt = _derive_salt(seed, None)
+    install_loader(out, key, salt=salt)
+    modules = encrypt_modules(out, key, entries, seed=seed)
+    return LoaderReport(key=key, salt=salt, modules=modules)
 
 
 def _boot_entry(path: Path) -> None:
@@ -222,6 +368,79 @@ def _boot_entry(path: Path) -> None:
         return
     boot = f"import {_LOADER_NAME}  # umbra loader\n"
     path.write_text(boot + path.read_text(encoding="utf-8"), encoding="utf-8")
+
+
+def build_onefile(
+    out: Path,
+    name: str,
+    key: bytes | None = None,
+    entries: frozenset[str] = frozenset(),
+    seed: int | None = None,
+) -> OneFileReport:
+    """Produce a single self-contained runnable script from a sealed tree.
+
+    Every module currently on disk under ``out`` is sealed and embedded as a
+    base64 literal inside one generated ``<name>.py``. There is no separate
+    manifest, loader, sitecustomize, or ``.umbra`` file — the script embeds
+    everything and only decodes modules in memory, then runs the entry point
+    as ``__main__``. ``entries`` selects which module is the entry point.
+    """
+    key = _derive_key(seed, key)
+    salt = _derive_salt(seed, None)
+    embedded: dict[str, bytes] = {}
+    packages: set[str] = set()
+    guarded: list[str] = []
+    entry_rel: str | None = None
+    for path in sorted(out.rglob("*.py")):
+        rel = path.relative_to(out)
+        if path.name in {_LOADER_PY, _SITECUSTOMIZE_PY}:
+            continue
+        fullname = _fullname(rel)
+        source = path.read_text(encoding="utf-8")
+        if source.lstrip().startswith(f"import {_LOADER_NAME}"):
+            source = source.lstrip().split("\n", 1)[1]
+        nonce = _derive_nonce(seed, fullname)
+        blob = encrypt_source(key, source, aad=fullname.encode("utf-8"), nonce=nonce)
+        embedded[fullname] = blob
+        if rel.name == "__init__.py":
+            packages.add(fullname)
+        if has_entry_guard(source):
+            guarded.append(fullname)
+    if entries:
+        entry_rel = next(
+            (_fullname(Path(rel)) for rel in sorted(entries) if _fullname(Path(rel)) in embedded),
+            None,
+        )
+    if entry_rel is None:
+        entry_rel = next((n for n in guarded if n == "main"), None)
+    if entry_rel is None and guarded:
+        entry_rel = guarded[0]
+    if entry_rel is None:
+        entry_rel = "main" if "main" in embedded else next(iter(sorted(embedded)))
+
+    pad = hashlib.sha256(salt + _PAD_LABEL).digest()
+    masked = bytes(left ^ right for left, right in zip(key, pad, strict=True))
+    source = _ONEFILE_TEMPLATE
+    source = source.replace("SALT_HEX", salt.hex())
+    source = source.replace("MASKED_B64", base64.b64encode(masked).decode("ascii"))
+    source = source.replace("ENTRY_FULLNAME", repr(entry_rel))
+    source = source.replace("_EMBED_BLOCK", _map_block(embedded))
+    pkg_repr = ", ".join(repr(pkg) for pkg in sorted(packages))
+    source = source.replace("_PKG_STMT", f"_PKG_FULLNAMES = frozenset([{pkg_repr}])")
+    source = source.replace("FILE_NAME", name)
+    target = out / f"{name}.py"
+    target.write_text(source, encoding="utf-8")
+    for path in sorted(out.rglob("*.py")):
+        if path != target:
+            path.unlink()
+    for path in sorted(out.rglob("*.umbra")):
+        path.unlink()
+    return OneFileReport(
+        key=key,
+        salt=salt,
+        entry=entry_rel,
+        embedded=tuple(sorted(embedded)),
+    )
 
 
 def _fullname(rel: Path) -> str:
