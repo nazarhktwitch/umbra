@@ -11,6 +11,7 @@ from core.transforms.arithmetic import ArithmeticPass
 from core.transforms.base import ObfuscationPass
 from core.transforms.constants import ConstantsPass
 from core.transforms.control_flow import ControlFlowPass
+from core.transforms.imports import ImportAliasPass
 from core.transforms.junk import JunkPass
 from core.transforms.rename.renamer import RenamePass
 from core.transforms.split import SplitPass
@@ -22,6 +23,7 @@ CORPUS = Path(__file__).parent / "corpus"
 
 PASS_CASES: list[Sequence[ObfuscationPass]] = [
     [RenamePass()],
+    [ImportAliasPass()],
     [StringProtectPass()],
     [ConstantsPass()],
     [ArithmeticPass()],
@@ -37,6 +39,8 @@ PASS_CASES: list[Sequence[ObfuscationPass]] = [
     [ArithmeticPass(), ConstantsPass(), StringProtectPass()],
     [ArithmeticPass(), ConstantsPass(), StringProtectPass(), RenamePass()],
     [RenamePass(), VMPass()],
+    [ImportAliasPass(), RenamePass(), VMPass()],
+    [RenamePass(), ImportAliasPass()],
     [
         ArithmeticPass(),
         ConstantsPass(),

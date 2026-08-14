@@ -16,6 +16,7 @@ from core.transforms.base import ObfuscationPass
 from core.transforms.constants import ConstantsPass
 from core.transforms.control_flow import ControlFlowPass
 from core.transforms.identity import IdentityPass
+from core.transforms.imports import ImportAliasPass
 from core.transforms.junk import JunkPass
 from core.transforms.optin import OptInPass
 from core.transforms.rename.renamer import RenamePass
@@ -74,6 +75,7 @@ def _build_passes(
     no_split: bool,
     no_rename: bool,
     no_vm: bool = False,
+    import_alias: bool = False,
     plugins: list[str] | None = None,
     deep_funcs: list[str] | None = None,
     strings_encrypt: bool = False,
@@ -81,6 +83,8 @@ def _build_passes(
     if identity:
         return [IdentityPass()]
     passes: list[ObfuscationPass] = []
+    if import_alias:
+        passes.append(ImportAliasPass())
     if not no_arithmetic:
         passes.append(ArithmeticPass())
     if not no_constants:
@@ -161,6 +165,14 @@ def protect(
         "--no-vm",
         help="Disable bytecode VM compilation.",
     ),
+    import_alias: bool = typer.Option(
+        False,
+        "--import-alias",
+        help=(
+            "Alias imported modules to high-entropy names so calls like "
+            "``time.sleep`` lose their meaning."
+        ),
+    ),
     identity: bool = typer.Option(
         False,
         "--identity",
@@ -217,6 +229,14 @@ def protect(
         "--seed",
         help="Seed for a reproducible build; same seed + same input yields identical output.",
     ),
+    no_manifest: bool = typer.Option(
+        False,
+        "--no-manifest",
+        help=(
+            "Do not write umbra.manifest.json (it maps every renamed identifier "
+            "back to its original, so release builds should ship without it)."
+        ),
+    ),
 ) -> None:
     """Protect a Python source tree."""
     if not source.is_dir():
@@ -240,6 +260,7 @@ def protect(
             no_split,
             no_rename,
             no_vm,
+            import_alias,
             plugin,
             deep_funcs,
             strings_encrypt,
@@ -265,9 +286,10 @@ def protect(
         rel = report.source.relative_to(source)
         manifest[str(rel)] = report.entries
         typer.echo(f"protected {rel}")
-    (output / "umbra.manifest.json").write_text(
-        json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"
-    )
+    if not no_manifest:
+        (output / "umbra.manifest.json").write_text(
+            json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"
+        )
     if embed_encrypted:
         sealed = build_encrypted(output, key, entries, seed=seed)
         entry_count = len(sealed.modules) - sealed.sealed_count

@@ -54,7 +54,8 @@ More: [Usage & CLI options](#usage--cli-options)
 - Private bytecode VM: selected functions run on a native Rust interpreter and
   don't exist as Python code objects
 - Source-level protection: renaming, string/constant protection, junk-code
-  injection, control-flow obfuscation, and function splitting at the AST level
+  injection, control-flow obfuscation, function splitting, and import aliasing
+  at the AST level
 - Differential test gate: every pass is validated against a golden corpus of
   Python programs before it ships
 - Native executor: source can be compiled to a private bytecode VM and the
@@ -99,6 +100,12 @@ Key `protect` options (from `cli/main.py`):
 - `--no-rename`: disable name renaming.
 - `--no-vm`: disable compilation to the private bytecode VM.
 - `--identity`: parse and re‑emit without any transformation (useful for debugging).
+- `--import-alias`: rewrite `import X` / `from X import Y` as `import X as _<gibberish>`
+  and rewrite every use, so calls like `time.sleep(...)` lose their meaning in the
+  output. Opt-in and off by default; names used via strings (`globals().get("math")`,
+  dynamic attribute access) and names rebound in a function are left alone.
+- `--no-manifest`: skip writing `umbra.manifest.json` (it maps every renamed
+  identifier back to its original, so release builds should ship without it).
 - `--plugin <name>`: load an installed `umbra.passes` plugin by name (repeatable).
 - `--deep-funcs <name>`: opt top-level function names into deep protection (repeatable).
 - `--embed-encrypted`: seal non-entry modules with AEAD and ship an import-time loader.
