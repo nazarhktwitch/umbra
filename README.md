@@ -71,6 +71,8 @@ More: [Usage & CLI options](#usage--cli-options)
 - Per-function opt-in: choose which functions get deep protection via a
   decorator or config
 - Plugin API: add third-party passes without touching the core
+- Anti-debug plugin: opt-in `--plugin anti-debug` injects an import-time guard
+  that probes for a live tracer/sandbox markers and can warn, exit, or raise
 
 ## Usage & CLI options
 
@@ -128,6 +130,14 @@ umbra protect ./src --embed-encrypted --key ./build.key -o ./dist
 
 ```console
 umbra protect ./src --deep-funcs compute_secret --deep-funcs process_payment
+```
+
+- Guard against live debugging / sandbox environments (opt-in plugin;
+  default policy `warn` — a detected tracer only prints to stderr and the
+  program keeps running):
+
+```console
+UMBRA_ANTIDEBUG_ACTION=exit umbra protect ./src --plugin anti-debug -o ./dist
 ```
 
 - Reproducible, seeded builds (same seed + same input => identical output):

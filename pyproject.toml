@@ -33,6 +33,9 @@ dependencies = [
 [project.scripts]
 umbra = "cli.main:app"
 
+[project.entry-points."umbra.passes"]
+anti-debug = "plugins.anti_debug:build_anti_debug"
+
 [project.optional-dependencies]
 dev = [
     "build>=1.2",
