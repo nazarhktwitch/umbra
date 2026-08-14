@@ -87,6 +87,7 @@ Key `protect` options (from `cli/main.py`):
 - `--no-arithmetic`: disable arithmetic encoding pass.
 - `--no-constants`: disable constant protection.
 - `--no-strings`: disable string protection.
+- `--strings-encrypt`: AES-256-GCM seal string literals (instead of base64) with a key embedded inline — no extra files.
 - `--no-junk`: disable junk code injection.
 - `--no-control-flow`: disable control-flow obfuscation.
 - `--no-split`: disable function splitting.
@@ -97,6 +98,7 @@ Key `protect` options (from `cli/main.py`):
 - `--deep-funcs <name>`: opt top-level function names into deep protection (repeatable).
 - `--embed-encrypted`: seal non-entry modules with AEAD and ship an import-time loader.
 - `--key <file>`: reuse a 32-byte AES key file for a reproducible encrypted build.
+- `--key-env <VAR>`: read the AES build key from an environment variable (64 hex chars); overrides `--key`.
 - `--seed <int>`: seed the build for deterministic, reproducible output.
 - `--onefile`: emit a single self-contained runnable script (no manifest or loader files).
 - `--onefile-name <name>`: file name (without `.py`) for the one-file build.

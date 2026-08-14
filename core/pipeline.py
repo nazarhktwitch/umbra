@@ -67,10 +67,11 @@ def _protect_module(
     dest: Path,
     passes: Sequence[ObfuscationPass],
     reserved: set[str],
+    seed: int | None = None,
 ) -> ModuleReport:
     source = src.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(src))
-    context = TransformContext(module_path=src, reserved=reserved)
+    context = TransformContext(module_path=src, reserved=reserved, seed=seed)
     applied: list[str] = []
     for transform in passes:
         applied.append(transform.name)
@@ -115,7 +116,7 @@ def protect_path(
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         if path.suffix == ".py":
-            reports.append(_protect_module(path, dest, passes, guards.get(path, set())))
+            reports.append(_protect_module(path, dest, passes, guards.get(path, set()), seed=seed))
         else:
             shutil.copy2(path, dest)
     return tuple(reports)

@@ -1,18 +1,36 @@
 """Replace string literals with calls to a runtime decoder.
 
 The decoder is emitted once per module and expands every protected literal
-from a base64 payload. Only plain string constants are rewritten; docstrings,
-annotations, pattern constants, and f-string parts are left intact so that
-the protected module behaves exactly like the original.
+from a sealed payload. Two modes:
+
+* ``encrypt=False`` (default) base64-encodes each literal — cheap, no runtime
+  dependencies beyond ``base64``.
+* ``encrypt=True`` AES-256-GCM seals each literal with a per-build key; the
+  key travels embedded (XORed with a salt-derived pad) inside the helper, so
+  the build stays self-contained with no extra files. This is the
+  "encrypted strings" mode and requires ``cryptography`` at runtime.
+
+Only plain string constants are rewritten; docstrings, annotations, pattern
+constants, and f-string parts are left intact so that the protected module
+behaves exactly like the original.
 """
 
 from __future__ import annotations
 
 import ast
 import base64
+import hashlib
+import secrets
+from collections.abc import Callable
 
+from core.crypto import encrypt
 from core.transforms.base import ObfuscationPass, TransformContext
 from core.transforms.names import NameGenerator, collect_identifiers
+
+_PAD_LABEL = b"umbra-str-pad"
+_NONCE_LENGTH = 12
+_KEY_BYTES = 32
+_SALT_BYTES = 16
 
 _HELPER_BODY = (
     "def {name}(payload):\n"
@@ -20,9 +38,29 @@ _HELPER_BODY = (
     "    return base64.b64decode(payload.encode('utf-8')).decode('utf-8')\n"
 )
 
+_HELPER_AEAD_BODY = (
+    "def {name}(payload):\n"
+    "    import base64\n"
+    "    import hashlib\n"
+    "    from cryptography.hazmat.primitives.ciphers.aead import AESGCM\n"
+    "    raw = base64.b64decode(payload)\n"
+    "    pad = hashlib.sha256({salt_name} + b'umbra-str-pad').digest()\n"
+    "    key = bytes(a ^ b for a, b in zip({mask_name}, pad, strict=True))\n"
+    "    return AESGCM(key).decrypt(raw[:{nonce_len}], raw[{nonce_len}:], None).decode('utf-8')\n"
+)
+
+_SALT_ASSIGN = "{salt_name} = bytes.fromhex('{salt_hex}')\n"
+_MASK_ASSIGN = "{mask_name} = bytes.fromhex('{mask_hex}')\n"
+
 
 def _encode(value: str) -> str:
     return base64.b64encode(value.encode("utf-8")).decode("ascii")
+
+
+def _derive(seed: int | None, label: bytes, size: int) -> bytes:
+    if seed is None:
+        return secrets.token_bytes(size)
+    return hashlib.sha256(f"{seed}:{label.decode('ascii')}".encode()).digest()[:size]
 
 
 def _is_plain_string(node: ast.AST) -> bool:
@@ -30,17 +68,36 @@ def _is_plain_string(node: ast.AST) -> bool:
 
 
 class _StringRewriter(ast.NodeTransformer):
-    """Rewrites plain string constants into decoder calls."""
+    """Rewrites plain string constants into decoder calls.
 
-    def __init__(self, helper_name: str) -> None:
+    ``key`` is ``None`` for the base64 mode. For the AEAD mode it is the
+    AES-256 key, and ``nonce_factory`` is a zero-argument callable returning a
+    fresh 12-byte nonce per protected literal (must never repeat under the
+    same key).
+    """
+
+    def __init__(
+        self,
+        helper_name: str,
+        key: bytes | None = None,
+        nonce_factory: Callable[[], bytes] | None = None,
+    ) -> None:
         self.helper_name = helper_name
+        self.key = key
+        self.nonce_factory = nonce_factory
         self._in_annotation = 0
         self._skip = False
 
     def _protect(self, value: str) -> ast.Call:
+        if self.key is None:
+            encoded = _encode(value)
+        else:
+            assert self.nonce_factory is not None
+            sealed = encrypt(self.key, value.encode("utf-8"), nonce=self.nonce_factory())
+            encoded = base64.b64encode(sealed).decode("ascii")
         return ast.Call(
             func=ast.Name(id=self.helper_name, ctx=ast.Load()),
-            args=[ast.Constant(value=_encode(value))],
+            args=[ast.Constant(value=encoded)],
             keywords=[],
         )
 
@@ -183,15 +240,53 @@ class StringProtectPass(ObfuscationPass):
     """Hide string literals behind a runtime decoder.
 
     Docstrings, type annotations, and constants used inside match patterns
-    are deliberately left untouched, as are f-string fragments.
+    are deliberately left untouched, as are f-string fragments. With
+    ``encrypt=True`` the literals are sealed with AES-256-GCM instead of being
+    base64-encoded.
     """
 
     name = "strings"
 
+    def __init__(self, encrypt: bool = False) -> None:
+        self.encrypt = encrypt
+
     def transform(self, module: ast.Module, context: TransformContext) -> None:
-        helper_name = NameGenerator(collect_identifiers(module)).fresh()
-        rewriter = _StringRewriter(helper_name)
+        names = NameGenerator(collect_identifiers(module))
+        helper_name = names.fresh()
+        if not self.encrypt:
+            rewriter = _StringRewriter(helper_name)
+            helper = ast.parse(_HELPER_BODY.format(name=helper_name)).body
+        else:
+            seed = context.seed
+            salt_name = names.fresh_private()
+            mask_name = names.fresh_private()
+            key = _derive(seed, b"umbra-strings-key", _KEY_BYTES)
+            salt = _derive(seed, b"umbra-strings-salt", _SALT_BYTES)
+            pad = hashlib.sha256(salt + _PAD_LABEL).digest()
+            masked = bytes(left ^ right for left, right in zip(key, pad, strict=True))
+            counter = [0]
+
+            def nonce_factory() -> bytes:
+                index = counter[0]
+                counter[0] += 1
+                return _derive(seed, f"umbra-strings-nonce:{index}".encode(), _NONCE_LENGTH)
+
+            rewriter = _StringRewriter(helper_name, key=key, nonce_factory=nonce_factory)
+            helper = ast.parse(
+                _HELPER_AEAD_BODY.format(
+                    name=helper_name,
+                    salt_name=salt_name,
+                    mask_name=mask_name,
+                    nonce_len=_NONCE_LENGTH,
+                )
+            ).body
+            helper = (
+                ast.parse(
+                    _SALT_ASSIGN.format(salt_name=salt_name, salt_hex=salt.hex())
+                    + _MASK_ASSIGN.format(mask_name=mask_name, mask_hex=masked.hex())
+                ).body
+                + helper
+            )
         rewriter.visit(module)
-        helper = ast.parse(_HELPER_BODY.format(name=helper_name)).body
         _insert_after_prelude(module, helper)
         ast.fix_missing_locations(module)

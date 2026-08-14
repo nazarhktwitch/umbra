@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import typer
@@ -30,6 +31,25 @@ app = typer.Typer(
 )
 
 
+def _key_from_env(var: str) -> bytes:
+    """Read a 32-byte AES key from an environment variable (64 hex chars)."""
+    raw = os.environ.get(var)
+    if raw is None:
+        typer.echo(f"error: environment variable {var!r} is not set", err=True)
+        raise typer.Exit(code=2)
+    try:
+        key = bytes.fromhex(raw)
+    except ValueError:
+        key = b""
+    if len(key) != 32:
+        typer.echo(
+            f"error: {var!r} must contain exactly 32 bytes as 64 hex characters",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    return key
+
+
 def _build_passes(
     identity: bool,
     no_arithmetic: bool,
@@ -42,6 +62,7 @@ def _build_passes(
     no_vm: bool = False,
     plugins: list[str] | None = None,
     deep_funcs: list[str] | None = None,
+    strings_encrypt: bool = False,
 ) -> list[ObfuscationPass]:
     if identity:
         return [IdentityPass()]
@@ -51,7 +72,7 @@ def _build_passes(
     if not no_constants:
         passes.append(ConstantsPass())
     if not no_strings:
-        passes.append(StringProtectPass())
+        passes.append(StringProtectPass(encrypt=strings_encrypt))
     if not no_junk:
         passes.append(JunkPass())
     if not no_control_flow:
@@ -95,6 +116,11 @@ def protect(
         False,
         "--no-strings",
         help="Disable string protection.",
+    ),
+    strings_encrypt: bool = typer.Option(
+        False,
+        "--strings-encrypt",
+        help="AES-256-GCM seal string literals instead of base64 (key embedded inline).",
     ),
     no_junk: bool = typer.Option(
         False,
@@ -156,6 +182,14 @@ def protect(
         "--key",
         help="Reuse a 32-byte AES key file for a reproducible encrypted build.",
     ),
+    key_env: str | None = typer.Option(
+        None,
+        "--key-env",
+        help=(
+            "Read a 32-byte AES key from an environment variable holding its "
+            "64 hex characters; overrides --key."
+        ),
+    ),
     seed: int | None = typer.Option(
         None,
         "--seed",
@@ -166,6 +200,11 @@ def protect(
     if not source.is_dir():
         typer.echo(f"error: source is not a directory: {source}", err=True)
         raise typer.Exit(code=2)
+    key: bytes | None
+    if key_env is not None:
+        key = _key_from_env(key_env)
+    else:
+        key = key_file.read_bytes() if key_file is not None else None
     reports = protect_path(
         source,
         output,
@@ -181,6 +220,7 @@ def protect(
             no_vm,
             plugin,
             deep_funcs,
+            strings_encrypt,
         ),
         seed=seed,
     )
@@ -192,7 +232,7 @@ def protect(
         build_onefile(
             output,
             name=onefile_name or source.name.strip("_ "),
-            key=key_file.read_bytes() if key_file is not None else None,
+            key=key,
             entries=entries,
             seed=seed,
         )
@@ -207,7 +247,6 @@ def protect(
         json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"
     )
     if embed_encrypted:
-        key = key_file.read_bytes() if key_file is not None else None
         sealed = build_encrypted(output, key, entries, seed=seed)
         entry_count = len(sealed.modules) - sealed.sealed_count
         typer.echo(f"sealed {sealed.sealed_count} module(s), kept {entry_count} entry point(s)")

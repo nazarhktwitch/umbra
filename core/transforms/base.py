@@ -39,6 +39,7 @@ class TransformContext:
     reserved: set[str] = field(default_factory=set)
     entries: dict[str, str] = field(default_factory=dict)
     deep_funcs: set[str] = field(default_factory=set)
+    seed: int | None = None
 
     def warn(self, message: str) -> None:
         """Record a non-fatal warning (e.g. graceful degradation of a function)."""
