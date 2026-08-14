@@ -24,8 +24,7 @@ def _resolve(entry: EntryPoint) -> ObfuscationPass:
     candidate = value() if not isinstance(value, type) else value()
     if not isinstance(candidate, ObfuscationPass):
         raise TypeError(
-            f"plugin {entry.name!r} must produce an ObfuscationPass, got "
-            f"{type(candidate).__name__}"
+            f"plugin {entry.name!r} must produce an ObfuscationPass, got {type(candidate).__name__}"
         )
     return candidate
 
