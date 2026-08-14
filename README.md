@@ -66,6 +66,9 @@ More: [Usage & CLI options](#usage--cli-options)
   input + seed always yields byte-identical output (a different seed diversifies it)
 - One-file output: `--onefile` embeds every sealed module into a single
   self-contained script with no manifest, loader, or `.umbra` files left behind
+- PyInstaller support: `--pyinstaller-spec` emits a spec that freezes the sealed
+  build into a native executable; `.umbra` blobs ship as bundled data and load
+  through `sys._MEIPASS` at runtime
 - Graceful degradation: functions that can't be safely transformed fall back to
   a weaker protection level instead of breaking
 - Per-function opt-in: choose which functions get deep protection via a
@@ -104,6 +107,8 @@ Key `protect` options (from `cli/main.py`):
 - `--seed <int>`: seed the build for deterministic, reproducible output.
 - `--onefile`: emit a single self-contained runnable script (no manifest or loader files).
 - `--onefile-name <name>`: file name (without `.py`) for the one-file build.
+- `--pyinstaller-spec <file>`: write a PyInstaller spec for freezing the sealed
+  build (`--embed-encrypted` required). Build it with `pyinstaller --noconfirm <file>`.
 
 `analyze` scans a project for constructs that resist protection and prints findings:
 
@@ -152,6 +157,14 @@ umbra protect ./src --seed 42 -o ./dist
 ```console
 umbra protect ./src --onefile --onefile-name app
 python dist/app.py
+```
+
+- Freeze the sealed build into a native executable with PyInstaller:
+
+```console
+umbra protect ./src --embed-encrypted --pyinstaller-spec umbra.spec
+pyinstaller --noconfirm umbra.spec
+dist/src/src.exe
 ```
 
 ## Build from source / Development

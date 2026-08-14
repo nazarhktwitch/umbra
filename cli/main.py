@@ -9,7 +9,7 @@ from pathlib import Path
 import typer
 
 from core.analyzer import scan_path
-from core.packager import build_encrypted, build_onefile
+from core.packager import build_encrypted, build_onefile, write_pyinstaller_spec
 from core.pipeline import protect_path
 from core.transforms.arithmetic import ArithmeticPass
 from core.transforms.base import ObfuscationPass
@@ -48,6 +48,20 @@ def _key_from_env(var: str) -> bytes:
         )
         raise typer.Exit(code=2)
     return key
+
+
+def _pick_entry(output: Path, entries: frozenset[str]) -> Path | None:
+    """Choose the frozen entry module: ``main.py`` preferred, else any entry."""
+    for candidate in sorted(entries):
+        if candidate.split("/")[-1] == "main.py":
+            path = output / candidate
+            if path.is_file():
+                return path
+    for candidate in sorted(entries):
+        path = output / candidate
+        if path.is_file():
+            return path
+    return None
 
 
 def _build_passes(
@@ -177,6 +191,14 @@ def protect(
         "--onefile-name",
         help="File name (without .py) for the one-file build; defaults to the source dir name.",
     ),
+    pyinstaller_spec: Path | None = typer.Option(
+        None,
+        "--pyinstaller-spec",
+        help=(
+            "Write a PyInstaller spec for freezing the build to an executable "
+            "(sealed .umbra blobs become bundled data)."
+        ),
+    ),
     key_file: Path | None = typer.Option(
         None,
         "--key",
@@ -250,6 +272,24 @@ def protect(
         sealed = build_encrypted(output, key, entries, seed=seed)
         entry_count = len(sealed.modules) - sealed.sealed_count
         typer.echo(f"sealed {sealed.sealed_count} module(s), kept {entry_count} entry point(s)")
+    if pyinstaller_spec is not None:
+        if not embed_encrypted:
+            typer.echo(
+                "error: --pyinstaller-spec requires --embed-encrypted (a sealed build)",
+                err=True,
+            )
+            raise typer.Exit(code=2)
+        entry = _pick_entry(output, entries)
+        if entry is None:
+            typer.echo("error: no entry module found for the PyInstaller spec", err=True)
+            raise typer.Exit(code=2)
+        write_pyinstaller_spec(
+            output,
+            entry,
+            pyinstaller_spec,
+            name=source.name.strip("_ "),
+        )
+        typer.echo(f"wrote PyInstaller spec to {pyinstaller_spec}")
     typer.echo(f"wrote {len(reports)} module(s) to {output}")
 
 
